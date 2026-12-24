@@ -40,6 +40,7 @@ export default function PetalStudio() {
     return () => {
       engine.dispose();
       engineRef.current = null;
+      audioRef.current?.pause();
       streamRef.current?.getVideoTracks().forEach((t) => t.stop());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -53,7 +54,32 @@ export default function PetalStudio() {
     setShareError('');
   }, [cap1, cap2]);
 
+  const ensureAudioGraph = (customSrc?: string) => {
+    if (!audioRef.current) {
+      const a = new Audio();
+      a.preload = 'auto';
+      a.src = customSrc || '/reference-audio.mp3';
+      audioRef.current = a;
+    } else if (customSrc) {
+      audioRef.current.src = customSrc;
+    } else if (!audioRef.current.src) {
+      audioRef.current.src = '/reference-audio.mp3';
+    }
+
+    if (!audioCtxRef.current && audioRef.current) {
+      const ctx = new AudioContext();
+      const src = ctx.createMediaElementSource(audioRef.current);
+      const dest = ctx.createMediaStreamDestination();
+      src.connect(dest);
+      src.connect(ctx.destination);
+      audioCtxRef.current = ctx;
+      audioDestRef.current = dest;
+    }
+  };
+
   const playAudio = () => {
+    ensureAudioGraph();
+    audioCtxRef.current?.resume().catch(() => {});
     const audio = audioRef.current;
     if (audio && audio.src) {
       audio.currentTime = 0;
@@ -93,20 +119,7 @@ export default function PetalStudio() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (!audioRef.current) {
-      audioRef.current = new Audio();
-    }
-    audioRef.current.src = URL.createObjectURL(file);
-
-    if (!audioCtxRef.current) {
-      const ctx = new AudioContext();
-      const src = ctx.createMediaElementSource(audioRef.current);
-      const dest = ctx.createMediaStreamDestination();
-      src.connect(dest);
-      src.connect(ctx.destination);
-      audioCtxRef.current = ctx;
-      audioDestRef.current = dest;
-    }
+    ensureAudioGraph(URL.createObjectURL(file));
 
     lastVideoRef.current = null;
     setShareUrl(null);
@@ -127,6 +140,7 @@ export default function PetalStudio() {
     const engine = engineRef.current;
     if (!canvas || !engine || recorderRef.current?.state === 'recording') return null;
 
+    ensureAudioGraph();
     const hasAudio = Boolean(audioRef.current?.src && audioDestRef.current);
     const stream = canvas.captureStream(30);
     if (hasAudio && audioDestRef.current) {
