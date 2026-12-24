@@ -135,8 +135,22 @@ export default function PetalStudio() {
     streamRef.current = stream;
 
     const candidates = hasAudio
-      ? ['video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-      : ['video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      ? [
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/mp4;codecs=avc1',
+          'video/mp4',
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+        ]
+      : [
+          'video/mp4;codecs=avc1.42E01E',
+          'video/mp4;codecs=avc1',
+          'video/mp4',
+          'video/webm;codecs=vp9',
+          'video/webm;codecs=vp8',
+          'video/webm',
+        ];
 
     const type = candidates.find((t) => {
       try {
@@ -148,7 +162,7 @@ export default function PetalStudio() {
 
     const chunks: Blob[] = [];
     const options: MediaRecorderOptions = {
-      videoBitsPerSecond: engine.isMobile ? 5_500_000 : 10_000_000,
+      videoBitsPerSecond: engine.isMobile ? 8_000_000 : 14_000_000,
     };
     if (type) options.mimeType = type;
 
@@ -204,7 +218,7 @@ export default function PetalStudio() {
         });
         engine.play();
         playAudio();
-        recorder.start(250);
+        recorder.start(1000);
       })();
     });
   };
