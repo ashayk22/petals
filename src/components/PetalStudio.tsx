@@ -9,9 +9,11 @@ import ShareModal, { type ShareModalStage } from '@/components/ShareModal';
 export default function PetalStudio() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<PetalEngine | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const audioBufferRef = useRef<AudioBuffer | null>(null);
+  const rawAudioBytesRef = useRef<ArrayBuffer | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const lastVideoRef = useRef<{ blob: Blob; mimeType: string } | null>(null);
@@ -37,10 +39,23 @@ export default function PetalStudio() {
     engineRef.current = engine;
     engine.setCaptions(cap1, cap2);
 
+    // Preload the extracted reference soundtrack bytes so playback & recording are instant
+    fetch('/reference-audio.mp3')
+      .then((res) => (res.ok ? res.arrayBuffer() : null))
+      .then((buf) => {
+        if (buf && !rawAudioBytesRef.current) rawAudioBytesRef.current = buf;
+      })
+      .catch((err) => console.warn('[Audio] Failed to preload reference soundtrack:', err));
+
     return () => {
       engine.dispose();
       engineRef.current = null;
-      audioRef.current?.pause();
+      try {
+        audioSourceRef.current?.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      audioCtxRef.current?.close().catch(() => {});
       streamRef.current?.getVideoTracks().forEach((t) => t.stop());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -54,43 +69,79 @@ export default function PetalStudio() {
     setShareError('');
   }, [cap1, cap2]);
 
-  const ensureAudioGraph = (customSrc?: string) => {
-    if (!audioRef.current) {
-      const a = new Audio();
-      a.preload = 'auto';
-      a.src = customSrc || '/reference-audio.mp3';
-      audioRef.current = a;
-    } else if (customSrc) {
-      audioRef.current.src = customSrc;
-    } else if (!audioRef.current.src) {
-      audioRef.current.src = '/reference-audio.mp3';
-    }
-
-    if (!audioCtxRef.current && audioRef.current) {
-      const ctx = new AudioContext();
-      const src = ctx.createMediaElementSource(audioRef.current);
+  const unlockAudioContext = () => {
+    if (!audioCtxRef.current) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AC();
       const dest = ctx.createMediaStreamDestination();
-      src.connect(dest);
-      src.connect(ctx.destination);
       audioCtxRef.current = ctx;
       audioDestRef.current = dest;
     }
+    if (audioCtxRef.current.state === 'suspended') {
+      audioCtxRef.current.resume().catch(() => {});
+    }
+    return audioCtxRef.current;
   };
 
-  const playAudio = () => {
-    ensureAudioGraph();
-    audioCtxRef.current?.resume().catch(() => {});
-    const audio = audioRef.current;
-    if (audio && audio.src) {
-      audio.currentTime = 0;
-      audio.play().catch(() => {});
+  const ensureAudioBuffer = async (): Promise<AudioBuffer | null> => {
+    const ctx = unlockAudioContext();
+    if (audioBufferRef.current) return audioBufferRef.current;
+    try {
+      let bytes = rawAudioBytesRef.current;
+      if (!bytes) {
+        const res = await fetch('/reference-audio.mp3');
+        if (!res.ok) throw new Error(`Audio fetch failed (${res.status})`);
+        bytes = await res.arrayBuffer();
+        rawAudioBytesRef.current = bytes;
+      }
+      // Clone slice because decodeAudioData detaches the passed ArrayBuffer
+      const decoded = await ctx.decodeAudioData(bytes.slice(0));
+      audioBufferRef.current = decoded;
+      return decoded;
+    } catch (err) {
+      console.error('[Audio] Could not decode soundtrack:', err);
+      return null;
     }
+  };
+
+  const stopAudio = () => {
+    if (audioSourceRef.current) {
+      try {
+        audioSourceRef.current.stop();
+        audioSourceRef.current.disconnect();
+      } catch {
+        // Already stopped
+      }
+      audioSourceRef.current = null;
+    }
+  };
+
+  const playAudio = async () => {
+    const ctx = unlockAudioContext();
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    const buffer = await ensureAudioBuffer();
+    if (!buffer || !audioDestRef.current) return;
+
+    stopAudio();
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(ctx.destination);
+    src.connect(audioDestRef.current);
+    src.start(0);
+    audioSourceRef.current = src;
   };
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     const engine = engineRef.current;
     if (!file || !engine) return;
+
+    // Unlock AudioContext immediately inside the user gesture before async photo segmentation
+    unlockAudioContext();
 
     setBusy(true);
     lastVideoRef.current = null;
@@ -102,7 +153,7 @@ export default function PetalStudio() {
       const pts = await samplePhotoToFlowers(file, engine.flowerBudget);
       engine.setFlowers(pts);
       engine.play();
-      playAudio();
+      void playAudio();
       setReady(true);
       setStatus(
         `${pts.length.toLocaleString()} flowers arranged on your device (${engine.isMobile ? 'mobile' : 'desktop'} mode).`
@@ -115,24 +166,32 @@ export default function PetalStudio() {
     }
   };
 
-  const handleMusicChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleMusicChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    ensureAudioGraph(URL.createObjectURL(file));
-
-    lastVideoRef.current = null;
-    setShareUrl(null);
-    setShareStage('closed');
-    setShareError('');
-    setMusicName(file.name);
-    setStatus(`Music added: ${file.name}`);
+    const ctx = unlockAudioContext();
+    try {
+      const bytes = await file.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(bytes.slice(0));
+      rawAudioBytesRef.current = bytes;
+      audioBufferRef.current = decoded;
+      lastVideoRef.current = null;
+      setShareUrl(null);
+      setShareStage('closed');
+      setShareError('');
+      setMusicName(file.name);
+      setStatus(`Music added: ${file.name}`);
+    } catch (err) {
+      console.error('[Audio] Failed to load custom music:', err);
+      setStatus("Couldn't read that audio file. Try an MP3 or M4A.");
+    }
   };
 
   const handleReplay = () => {
-    audioCtxRef.current?.resume().catch(() => {});
+    unlockAudioContext();
     engineRef.current?.play();
-    playAudio();
+    void playAudio();
   };
 
   const captureVideoBlob = async (): Promise<{ blob: Blob; mimeType: string } | null> => {
@@ -140,8 +199,9 @@ export default function PetalStudio() {
     const engine = engineRef.current;
     if (!canvas || !engine || recorderRef.current?.state === 'recording') return null;
 
-    ensureAudioGraph();
-    const hasAudio = Boolean(audioRef.current?.src && audioDestRef.current);
+    unlockAudioContext();
+    const buffer = await ensureAudioBuffer();
+    const hasAudio = Boolean(buffer && audioDestRef.current);
     const stream = canvas.captureStream(30);
     if (hasAudio && audioDestRef.current) {
       audioDestRef.current.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
@@ -207,6 +267,7 @@ export default function PetalStudio() {
       };
 
       recorder.onstop = () => {
+        stopAudio();
         stream.getVideoTracks().forEach((t) => t.stop());
         streamRef.current = null;
         const outType = recorder.mimeType || type || 'video/webm';
@@ -224,14 +285,11 @@ export default function PetalStudio() {
       setRecording(true);
       setStatus('Recording 1080×1920… keep this tab open (~18 seconds).');
       (async () => {
-        if (audioCtxRef.current) {
-          await audioCtxRef.current.resume().catch(() => {});
-        }
+        await playAudio();
         engine.setRecordingActive(true, () => {
           if (recorder.state === 'recording') recorder.stop();
         });
         engine.play();
-        playAudio();
         recorder.start(1000);
       })();
     });
