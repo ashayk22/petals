@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Petal Portrait</title>
+<style>
+  *{box-sizing:border-box;margin:0}
+  body{background:#0b0614;color:#f6e9f2;font:15px system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px}
+  canvas{width:min(100%,calc((100vh - 190px)*9/16));aspect-ratio:9/16;background:#0b0614;border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.55)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+  label,button,input[type=text]{border:1px solid #5a3a63;background:#1a0f26;color:inherit;border-radius:10px;padding:10px 14px;font:inherit}
+  label,button{cursor:pointer}
+  button:disabled{opacity:.4;cursor:default}
+  input[type=file]{display:none}
+  #status{min-height:20px;opacity:.78;text-align:center}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}</script>
+</head>
+<body>
+<canvas id="out" width="720" height="1280"></canvas>
+<div class="row">
+  <label>Upload photo<input id="photo" type="file" accept="image/*"></label>
+  <label>Add music<input id="music" type="file" accept="audio/*"></label>
+  <button id="replay" disabled>Replay</button>
+  <button id="record" disabled>Download video</button>
+</div>
+<div class="row">
+  <input id="cap1" type="text" value="you said you wanted flowers." aria-label="Opening caption">
+  <input id="cap2" type="text" value="every flower led me to you" aria-label="Ending caption">
+</div>
+<div id="status">Upload a clear, front-facing photo. It never leaves your device.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+const $ = id => document.getElementById(id);
+const W = 720, H = 1280, DURATION = 17;
+const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+  || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4)
+  || (navigator.deviceMemory && navigator.deviceMemory <= 4);
+const FLOWER_BUDGET = IS_MOBILE ? 5200 : 8500;
+const BUTTERFLY_COUNT = IS_MOBILE ? 22 : 34;
+const STAR_COUNT = IS_MOBILE ? 1000 : 2200;
+
+THREE.ColorManagement.enabled = false;
+
+const renderer = new THREE.WebGLRenderer({antialias:!IS_MOBILE, powerPreference:'high-performance'});
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0c061b');
+const camera = new THREE.PerspectiveCamera(50, W/H, .1, 300);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomRes = IS_MOBILE ? new THREE.Vector2(W/2, H/2) : new THREE.Vector2(W, H);
+const bloom = new UnrealBloomPass(bloomRes, .22, .38, .78);
+composer.addPass(bloom);
+
+const out = $('out').getContext('2d');
+const PALETTE = ['#ff5fa2','#ffd4e5','#ffba6b','#9b78ff','#5fb4ff','#fff7ec','#e63b72'].map(c => new THREE.Color(c));
+const rand = (a, b) => a + Math.random()*(b-a);
+const ease = (a, b, t) => THREE.MathUtils.smoothstep(t, a, b);
+
+/* ---------- procedural 2x2 flower sprite atlas: rose, daisy, tulip, blossom ---------- */
+// Channels:
+//   R = petal shading / vein relief (0..1)
+//   G = rim / specular highlight boost (0..1)
+//   B = center mask (1 = stamen/center, 0 = petal)
+//   A = crisp silhouette alpha
+function drawRose(ctx, cx, cy, r){
+  // Outer scalloped petals
+  for (let layer = 0; layer < 4; layer++){
+    const count = 6 - (layer === 3 ? 1 : 0);
+    const lr = r * (0.94 - layer * 0.21);
+    const rot = layer * 0.52;
+    for (let i = 0; i < count; i++){
+      const a = rot + (i / count) * Math.PI * 2;
+      ctx.save();
+      ctx.translate(cx + Math.cos(a) * lr * 0.34, cy + Math.sin(a) * lr * 0.34);
+      ctx.rotate(a + Math.PI / 2);
+      const grad = ctx.createRadialGradient(0, lr * 0.08, lr * 0.06, 0, -lr * 0.05, lr * 0.62);
+      const base = 0.68 + layer * 0.04;
+      const tip = 1.0 - layer * 0.04;
+      const gTip = 0.96 - layer * 0.05;
+      grad.addColorStop(0, `rgb(${Math.round(base*255)}, ${Math.round(base*220)}, ${Math.round((layer >= 2 ? 0.55 : 0.08)*255)})`);
+      grad.addColorStop(0.55, `rgb(${Math.round(0.9*255)}, ${Math.round(0.84*255)}, ${Math.round((layer >= 3 ? 0.45 : 0.04)*255)})`);
+      grad.addColorStop(0.92, `rgb(${Math.round(tip*255)}, ${Math.round(gTip*255)}, 0)`);
+      grad.addColorStop(1, `rgb(${Math.round(0.76*255)}, ${Math.round(0.72*255)}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, -lr * 0.06, lr * 0.48, lr * 0.34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // delicate petal crease line
+      ctx.strokeStyle = 'rgba(70, 50, 0, 0.28)';
+      ctx.lineWidth = r * 0.024;
+      ctx.beginPath();
+      ctx.arc(0, lr * 0.02, lr * 0.38, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+  // Tight swirled center bud
+  const cg = ctx.createRadialGradient(cx, cy, r * 0.02, cx, cy, r * 0.22);
+  cg.addColorStop(0, 'rgb(145, 115, 220)');
+  cg.addColorStop(0.7, 'rgb(205, 185, 140)');
+  cg.addColorStop(1, 'rgba(235, 220, 40, 0)');
+  ctx.fillStyle = cg;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.22, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawDaisy(ctx, cx, cy, r){
+  const petals = 12;
+  for (let i = 0; i < petals; i++){
+    const a = (i / petals) * Math.PI * 2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    const grad = ctx.createLinearGradient(r * 0.18, 0, r * 0.96, 0);
+    grad.addColorStop(0, 'rgb(175, 155, 10)');
+    grad.addColorStop(0.35, 'rgb(232, 220, 0)');
+    grad.addColorStop(0.85, 'rgb(255, 250, 0)');
+    grad.addColorStop(1, 'rgb(220, 210, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.16, 0);
+    ctx.quadraticCurveTo(r * 0.55, -r * 0.21, r * 0.94, 0);
+    ctx.quadraticCurveTo(r * 0.55, r * 0.21, r * 0.16, 0);
+    ctx.closePath();
+    ctx.fill();
+    // center rib line
+    ctx.strokeStyle = 'rgba(120, 105, 0, 0.24)';
+    ctx.lineWidth = r * 0.018;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.22, 0);
+    ctx.lineTo(r * 0.82, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+  // Golden center disc (blue channel marks center)
+  const cg = ctx.createRadialGradient(cx, cy, r * 0.03, cx, cy, r * 0.26);
+  cg.addColorStop(0, 'rgb(220, 200, 255)');
+  cg.addColorStop(0.75, 'rgb(195, 175, 235)');
+  cg.addColorStop(1, 'rgba(145, 120, 120, 0)');
+  ctx.fillStyle = cg;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.26, 0, Math.PI * 2);
+  ctx.fill();
+  // Seed dots
+  for (let i = 0; i < 14; i++){
+    const da = i * 2.39996;
+    const dr = Math.sqrt(i / 14) * r * 0.18;
+    ctx.fillStyle = 'rgba(120, 95, 255, 0.55)';
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(da) * dr, cy + Math.sin(da) * dr, r * 0.025, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawTulip(ctx, cx, cy, r){
+  // Center back petal
+  ctx.save();
+  ctx.translate(cx, cy);
+  const backGrad = ctx.createLinearGradient(0, r * 0.72, 0, -r * 0.88);
+  backGrad.addColorStop(0, 'rgb(165, 145, 65)');
+  backGrad.addColorStop(0.5, 'rgb(225, 212, 0)');
+  backGrad.addColorStop(1, 'rgb(255, 250, 0)');
+  ctx.fillStyle = backGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, r * 0.78);
+  ctx.bezierCurveTo(-r * 0.55, r * 0.45, -r * 0.48, -r * 0.55, 0, -r * 0.88);
+  ctx.bezierCurveTo(r * 0.48, -r * 0.55, r * 0.55, r * 0.45, 0, r * 0.78);
+  ctx.fill();
+
+  // Left & right sculpted overlapping petals
+  for (const dir of [-1, 1]){
+    const pg = ctx.createLinearGradient(0, r * 0.72, dir * r * 0.75, -r * 0.55);
+    pg.addColorStop(0, 'rgb(148, 128, 70)');
+    pg.addColorStop(0.45, 'rgb(218, 204, 10)');
+    pg.addColorStop(0.88, 'rgb(252, 245, 0)');
+    pg.addColorStop(1, 'rgb(232, 224, 0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.80);
+    ctx.bezierCurveTo(dir * r * 0.85, r * 0.62, dir * r * 0.92, -r * 0.18, dir * r * 0.48, -r * 0.76);
+    ctx.bezierCurveTo(dir * r * 0.25, -r * 0.36, dir * r * 0.10, r * 0.08, 0, r * 0.80);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(70, 50, 0, 0.26)';
+    ctx.lineWidth = r * 0.025;
+    ctx.stroke();
+  }
+  // Base cup shadow/highlight
+  const bg = ctx.createRadialGradient(0, r * 0.55, r * 0.02, 0, r * 0.55, r * 0.36);
+  bg.addColorStop(0, 'rgb(170, 150, 175)');
+  bg.addColorStop(1, 'rgba(170, 150, 0, 0)');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.arc(0, r * 0.55, r * 0.36, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBlossom(ctx, cx, cy, r){
+  const petals = 5;
+  for (let i = 0; i < petals; i++){
+    const a = (i / petals) * Math.PI * 2 - Math.PI / 2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    const pg = ctx.createRadialGradient(0, r * 0.35, r * 0.04, 0, r * 0.52, r * 0.52);
+    pg.addColorStop(0, 'rgb(168, 150, 90)');
+    pg.addColorStop(0.35, 'rgb(228, 215, 10)');
+    pg.addColorStop(0.88, 'rgb(255, 250, 0)');
+    pg.addColorStop(1, 'rgb(218, 210, 0)');
+    ctx.fillStyle = pg;
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.08);
+    ctx.bezierCurveTo(-r * 0.36, r * 0.22, -r * 0.48, r * 0.78, -r * 0.14, r * 0.90);
+    ctx.quadraticCurveTo(0, r * 0.74, r * 0.14, r * 0.90);
+    ctx.bezierCurveTo(r * 0.48, r * 0.78, r * 0.36, r * 0.22, 0, r * 0.08);
+    ctx.closePath();
+    ctx.fill();
+    // Delicate veins
+    ctx.strokeStyle = 'rgba(100, 80, 0, 0.2)';
+    ctx.lineWidth = r * 0.016;
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.16);
+    ctx.lineTo(0, r * 0.68);
+    ctx.moveTo(-r * 0.06, r * 0.24);
+    ctx.lineTo(-r * 0.18, r * 0.62);
+    ctx.moveTo(r * 0.06, r * 0.24);
+    ctx.lineTo(r * 0.18, r * 0.62);
+    ctx.stroke();
+    ctx.restore();
+  }
+  const cg = ctx.createRadialGradient(cx, cy, r * 0.02, cx, cy, r * 0.24);
+  cg.addColorStop(0, 'rgb(230, 210, 255)');
+  cg.addColorStop(0.65, 'rgb(190, 170, 210)');
+  cg.addColorStop(1, 'rgba(155, 135, 0, 0)');
+  ctx.fillStyle = cg;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r * 0.24, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function createFlowerAtlas(){
+  const size = 512, cell = size / 2;
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+  drawRose(ctx, cell * 0.5, cell * 0.5, cell * 0.45);
+  drawDaisy(ctx, cell * 1.5, cell * 0.5, cell * 0.46);
+  drawTulip(ctx, cell * 0.5, cell * 1.5, cell * 0.44);
+  drawBlossom(ctx, cell * 1.5, cell * 1.5, cell * 0.45);
+  const tex = new THREE.CanvasTexture(c);
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const flowerAtlas = createFlowerAtlas();
+
+/* ---------- flowers: one draw call with sprite atlas ---------- */
+const flowerMat = new THREE.ShaderMaterial({
+  uniforms:{
+    uTime:{value:0},
+    uMix:{value:0},
+    uAtlas:{value:flowerAtlas},
+    uScale:{value:H/(2*Math.tan(THREE.MathUtils.degToRad(25)))}
+  },
+  transparent: true,
+  depthWrite: true,
+  alphaTest: 0.14,
+  vertexShader:`
+    attribute vec3 garden, face, gColor, fColor;
+    attribute float seed, gSize, fSize, fType, isFace;
+    uniform float uTime, uMix, uScale;
+    varying vec3 vColor;
+    varying float vSpin, vGlow, vMix, vType, vIsFace;
+    void main(){
+      float m = smoothstep(0., 1., clamp(uMix*1.55 - seed*.55, 0., 1.));
+      vec3 p = mix(garden, face, m);
+      float fly = sin(m*3.14159);
+      p += fly * vec3(sin(seed*40.)*3.2, cos(seed*23.)*3., sin(seed*71.)*4.2);
+      p.y += sin(uTime*1.35 + seed*20.) * mix(.08, isFace > .5 ? .012 : .03, m);
+      vec4 mv = modelViewMatrix * vec4(p, 1.);
+      gl_Position = projectionMatrix * mv;
+      float ptSize = mix(gSize, fSize, m) * uScale / -mv.z;
+      gl_PointSize = clamp(ptSize, 2.5, 92.);
+      vColor = mix(gColor, fColor, m);
+      // Slight gentle wobble once settled so flowers feel alive while keeping the face sharp
+      vSpin = seed*6.283 + uTime*(seed-.5)*(1.-m*.95);
+      vGlow = mix(.82, .98, m) + .16*sin(uTime*(2.8 + seed*5.5) + seed*50.)*(1.-m*.85);
+      vMix = m;
+      vType = fType;
+      vIsFace = isFace;
+    }`,
+  fragmentShader:`
+    uniform sampler2D uAtlas;
+    varying vec3 vColor;
+    varying float vSpin, vGlow, vMix, vType, vIsFace;
+    void main(){
+      vec2 uv = gl_PointCoord - .5;
+      // Rotate sprite (keep tulips mostly upright when settled in portrait)
+      float rot = mix(vSpin, vType == 2. ? (vSpin - 3.14159)*.18 : vSpin, vMix);
+      float cs = cos(rot), sn = sin(rot);
+      vec2 ruv = vec2(uv.x*cs - uv.y*sn, uv.x*sn + uv.y*cs) + .5;
+      if (ruv.x < 0. || ruv.x > 1. || ruv.y < 0. || ruv.y > 1.) discard;
+
+      float idx = floor(vType + .5);
+      vec2 cell = vec2(mod(idx, 2.), 1. - floor(idx / 2.));
+      vec2 atlasUv = (cell + clamp(ruv, .02, .98)) * .5;
+      vec4 tex = texture2D(uAtlas, atlasUv);
+      if (tex.a < .22) discard;
+
+      // tex.r = petal relief/shading, tex.g = highlight, tex.b = center mask
+      float relief = mix(.62, 1.08, tex.r);
+      // Keep face flowers super clean and faithful to real skin tone; let garden flowers have warm golden centers
+      float centerWeight = tex.b * (1. - vMix * (vIsFace > .5 ? .88 : .52));
+      vec3 baseCol = vColor * relief;
+      // Garden golden stamen center vs subtle luminous portrait center
+      vec3 gardenCenter = vec3(1., .86, .45);
+      vec3 portraitCenter = vColor * mix(.86, 1.12, tex.g);
+      vec3 col = mix(baseCol, mix(gardenCenter, portraitCenter, vMix), centerWeight * .75);
+
+      // Crisp micro-edge darkening between petals so individual blooms remain visible in the portrait
+      float edgeShade = mix(1., .92 + .12 * tex.g, vMix * (vIsFace > .5 ? .65 : 1.));
+      gl_FragColor = vec4(col * edgeShade * vGlow, tex.a);
+    }`
+});
+let flowers;
+
+function heartPoint(){
+  for(;;){
+    const x = rand(-1.3,1.3), y = rand(-1.2,1.4);
+    if (Math.pow(x*x + y*y - 1, 3) - x*x*y*y*y <= 0) return [x*10, -y*10];
+  }
+}
+
+function heartEdge(){
+  const t = Math.random()*Math.PI*2, j = () => rand(-.28,.28);
+  return [16*Math.sin(t)**3*.77 + j(), -(13*Math.cos(t)-5*Math.cos(2*t)-2*Math.cos(3*t)-Math.cos(4*t))*.77 - 1 + j()];
+}
+
+function buildFlowers(face){
+  const n = face.length;
+  const a = {garden:[], face:[], gColor:[], fColor:[], seed:[], gSize:[], fSize:[], fType:[], isFace:[]};
+  face.forEach((f, i) => {
+    const edge = i % 7 === 0;
+    const [x, z] = edge ? heartEdge() : heartPoint();
+    const c = edge ? PALETTE[5] : PALETTE[Math.random()*PALETTE.length|0];
+    a.garden.push(x, rand(-6,-5) + Math.random()**3*2, z);
+    a.face.push(f.x, f.y, f.z);
+    a.gColor.push(c.r, c.g, c.b);
+    a.fColor.push(f.r, f.g, f.b);
+    a.seed.push(Math.random());
+    a.gSize.push(rand(.36, .78));
+    a.fSize.push(f.size);
+    a.fType.push(f.type);
+    a.isFace.push(f.isFace);
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n*3), 3));
+  for (const k in a) geo.setAttribute(k, new THREE.Float32BufferAttribute(a[k], a[k].length/n));
+  if (flowers){ scene.remove(flowers); flowers.geometry.dispose(); }
+  flowers = new THREE.Points(geo, flowerMat);
+  flowers.frustumCulled = false;
+  scene.add(flowers);
+}
+
+/* ---------- stars, moon, detailed glowing butterflies ---------- */
+const starPos = [];
+for (let i=0;i<STAR_COUNT;i++) starPos.push(...new THREE.Vector3().randomDirection().multiplyScalar(rand(60,120)).toArray());
+const starGeo = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(starPos,3));
+scene.add(new THREE.Points(starGeo, new THREE.PointsMaterial({size:.36, color:'#d6ddff'})));
+
+const moon = new THREE.Mesh(new THREE.SphereGeometry(2.2,32,16), new THREE.MeshBasicMaterial({color:'#e5dbf5'}));
+moon.position.set(8, 7, -45); scene.add(moon);
+
+function createButterflyWingTexture(){
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = s;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, s, s);
+
+  // Forewing + Hindwing combined silhouette (hinged at x=12, y=132)
+  ctx.save();
+  ctx.beginPath();
+  // Forewing
+  ctx.moveTo(12, 126);
+  ctx.bezierCurveTo(22, 42, 148, 8, 228, 38);
+  ctx.bezierCurveTo(246, 52, 240, 108, 198, 128);
+  ctx.bezierCurveTo(164, 144, 108, 138, 60, 136);
+  // Hindwing
+  ctx.bezierCurveTo(118, 146, 178, 166, 164, 214);
+  ctx.bezierCurveTo(150, 248, 82, 248, 42, 212);
+  ctx.bezierCurveTo(18, 186, 10, 154, 12, 126);
+  ctx.closePath();
+
+  // Translucent iridescent gradient
+  const grad = ctx.createRadialGradient(28, 128, 8, 118, 120, 220);
+  grad.addColorStop(0, 'rgba(255,255,255,0.98)');
+  grad.addColorStop(0.28, 'rgba(255,255,255,0.92)');
+  grad.addColorStop(0.68, 'rgba(235,235,255,0.82)');
+  grad.addColorStop(0.9, 'rgba(180,180,210,0.75)');
+  grad.addColorStop(1, 'rgba(80,70,100,0.55)');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.clip();
+
+  // Soft dark border band
+  ctx.strokeStyle = 'rgba(25, 10, 38, 0.72)';
+  ctx.lineWidth = 22;
+  ctx.stroke();
+
+  // Delicate lacy veins
+  ctx.strokeStyle = 'rgba(30, 12, 46, 0.52)';
+  ctx.lineWidth = 3.2;
+  const veins = [
+    [[24,124],[110,68],[216,42]],
+    [[24,124],[124,90],[228,74]],
+    [[24,124],[130,112],[214,112]],
+    [[26,132],[96,158],[156,190]],
+    [[26,132],[74,176],[122,226]],
+    [[26,132],[46,184],[68,230]],
+  ];
+  veins.forEach(v => {
+    ctx.beginPath();
+    ctx.moveTo(v[0][0], v[0][1]);
+    ctx.quadraticCurveTo(v[1][0], v[1][1], v[2][0], v[2][1]);
+    ctx.stroke();
+  });
+
+  // Pearlescent luminous spots along outer margin
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+  const spots = [
+    [214,48,5],[222,68,5.5],[218,90,5],[204,110,4.5],
+    [186,124,4],[152,188,4.5],[142,208,4.5],[122,222,4],[96,228,3.8]
+  ];
+  spots.forEach(([sx,sy,sr]) => {
+    ctx.beginPath(); ctx.arc(sx, sy, sr, 0, Math.PI*2); ctx.fill();
+  });
+
+  ctx.restore();
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createGlowTexture(){
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64,64,4,64,64,62);
+  g.addColorStop(0,'rgba(255,255,255,0.65)');
+  g.addColorStop(0.45,'rgba(255,255,255,0.22)');
+  g.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(0,0,128,128);
+  return new THREE.CanvasTexture(c);
+}
+
+const wingTex = createButterflyWingTexture();
+const glowTex = createGlowTexture();
+const wingGeo = new THREE.PlaneGeometry(1.15, 1.15);
+wingGeo.translate(0.54, 0, 0);
+const bodyGeo = new THREE.CapsuleGeometry(0.035, 0.42, 4, 8);
+const bodyMat = new THREE.MeshBasicMaterial({color:'#1d102a'});
+
+const BUTTERFLY_COLORS = ['#ff6bb5','#ffce6b','#7de2ff','#b993ff','#ffd6ec','#7effd4'].map(c => new THREE.Color(c));
+const butterflies = Array.from({length:BUTTERFLY_COUNT}, () => {
+  const g = new THREE.Group();
+  const col = BUTTERFLY_COLORS[Math.random()*BUTTERFLY_COLORS.length|0];
+  const mat = new THREE.MeshBasicMaterial({
+    map: wingTex, color: col, side: THREE.DoubleSide,
+    transparent: true, opacity: 0.94, alphaTest: 0.06, depthWrite: false
+  });
+  const glowMat = new THREE.SpriteMaterial({
+    map: glowTex, color: col, blending: THREE.AdditiveBlending,
+    transparent: true, opacity: 0.48, depthWrite: false
+  });
+  const l = new THREE.Mesh(wingGeo, mat), r = new THREE.Mesh(wingGeo, mat);
+  l.scale.x = -1;
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.rotation.z = Math.PI/2;
+  body.rotation.y = Math.PI/2;
+  const halo = new THREE.Sprite(glowMat);
+  halo.scale.set(2.4, 2.4, 1);
+  g.add(halo, body, l, r);
+  const scale = rand(0.65, 1.28); // significantly larger, lush glowing butterflies
+  g.scale.setScalar(scale);
+  g.userData = {l, r, halo, radius:rand(5.2, 10.6), y:rand(-6.5, 7.2), phase:rand(0, 6.28), speed:rand(.18, .48)};
+  scene.add(g); return g;
+});
+
+/* ---------- MediaPipe background removal + face landmarks (all client-side) ---------- */
+let segmenter, landmarker;
+const MP_VER = '0.10.14';
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
+
+async function loadVision(){
+  const mod = await import(MP_BASE + '/vision_bundle.mjs');
+  const vision = await mod.FilesetResolver.forVisionTasks(MP_BASE + '/wasm');
+  return {mod, vision};
+}
+
+let visionPromise = null;
+const getVision = () => (visionPromise ||= loadVision());
+
+async function personMask(canvas){
+  try {
+    if (!segmenter){
+      const {mod, vision} = await getVision();
+      segmenter = await mod.ImageSegmenter.createFromOptions(vision, {
+        baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite'},
+        runningMode:'IMAGE', outputConfidenceMasks:true, outputCategoryMask:false
+      });
+    }
+    const res = segmenter.segment(canvas), m = res.confidenceMasks[0];
+    const data = m.getAsFloat32Array().slice(), mw = m.width, mh = m.height;
+    res.close();
+    return (x,y) => data[(Math.min(mh-1, Math.max(0, y/canvas.height*mh|0)))*mw + Math.min(mw-1, Math.max(0, x/canvas.width*mw|0))] > .5;
+  } catch (e) {
+    console.warn('Background removal unavailable, using oval crop', e);
+    return null;
+  }
+}
+
+// MediaPipe FaceMesh polygon index lists
+const FACE_OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+const LEFT_EYE = [33,7,163,144,145,153,154,155,133,173,157,158,159,160,161,246];
+const RIGHT_EYE = [362,382,381,380,374,373,390,249,263,466,388,387,386,385,384,398];
+const LIPS_OUTER = [61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185];
+const LEFT_BROW = [70,63,105,66,107,55,65,52,53,46];
+const RIGHT_BROW = [300,293,334,296,336,285,295,282,283,276];
+
+async function detectFaceZones(canvas){
+  try {
+    if (!landmarker){
+      const {mod, vision} = await getVision();
+      landmarker = await mod.FaceLandmarker.createFromOptions(vision, {
+        baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task'},
+        runningMode:'IMAGE', numFaces:1
+      });
+    }
+    const res = landmarker.detect(canvas);
+    if (!res.faceLandmarks || !res.faceLandmarks.length) return null;
+    const lm = res.faceLandmarks[0];
+    const toPoly = idx => idx.map(i => [lm[i].x * canvas.width, lm[i].y * canvas.height]);
+    const expandPoly = (poly, f) => {
+      let cx = 0, cy = 0;
+      for (const [px,py] of poly){ cx += px; cy += py; }
+      cx /= poly.length; cy /= poly.length;
+      return poly.map(([px,py]) => [cx + (px-cx)*f, cy + (py-cy)*f]);
+    };
+    return {
+      faceOval: expandPoly(toPoly(FACE_OVAL), 1.05),
+      detail: [
+        expandPoly(toPoly(LEFT_EYE), 1.45),
+        expandPoly(toPoly(RIGHT_EYE), 1.45),
+        expandPoly(toPoly(LIPS_OUTER), 1.25),
+        expandPoly(toPoly(LEFT_BROW), 1.2),
+        expandPoly(toPoly(RIGHT_BROW), 1.2),
+      ]
+    };
+  } catch (e) {
+    console.warn('Face landmarks unavailable, using heuristic face zone', e);
+    return null;
+  }
+}
+
+function pointInPoly(x, y, poly){
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++){
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-9) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+/* ---------- true-to-photo skin-safe color grading ---------- */
+function gradePixel(r, g, b){
+  let rgb = [r / 255, g / 255, b / 255];
+  const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+
+  // Detect warm skin-like hues so we keep skin natural & creamy instead of orange
+  const isSkinLike = rgb[0] > rgb[1] && rgb[1] >= rgb[2] * 0.85 && (rgb[0] - rgb[2]) > 0.06 && (rgb[0] - rgb[2]) < 0.52 && lum > 0.22 && lum < 0.92;
+  const sat = isSkinLike ? 0.94 : 1.12;        // subtly calm skin saturation so it never looks orange!
+  const contrast = isSkinLike ? 1.04 : 1.09;
+
+  rgb = rgb.map(v => {
+    const s = lum + (v - lum) * sat;
+    return (s - 0.5) * contrast + 0.5;
+  });
+
+  // Neutralize excessive orange/red bias on skin midtones slightly
+  if (isSkinLike){
+    rgb[0] *= 0.97;
+    rgb[1] *= 1.01;
+    rgb[2] *= 1.04;
+  }
+
+  // Soft cool-lavender lift ONLY in very deep shadows (never shifts midtone skin orange)
+  const shadow = Math.max(0, 1 - lum * 3.0);
+  rgb[0] = THREE.MathUtils.clamp(rgb[0] + 0.025 * shadow, 0, 1);
+  rgb[1] = THREE.MathUtils.clamp(rgb[1] + 0.012 * shadow, 0, 1);
+  rgb[2] = THREE.MathUtils.clamp(rgb[2] + 0.045 * shadow, 0, 1);
+  return rgb;
+}
+
+async function samplePhoto(file){
+  const img = await createImageBitmap(file, {imageOrientation:'from-image'});
+  const k = 600/Math.max(img.width, img.height);
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width*k); c.height = Math.round(img.height*k);
+  const g = c.getContext('2d', {willReadFrequently:true});
+  g.drawImage(img, 0, 0, c.width, c.height);
+
+  const oval = (x,y) => ((x/c.width-.5)/.48)**2 + ((y/c.height-.5)/.5)**2 < 1;
+  const [maskFn, faceZones] = await Promise.all([personMask(c), detectFaceZones(c)]);
+  let inside = maskFn || oval;
+
+  const measure = () => {
+    let x0=c.width, x1=0, y0=c.height, y1=0, area=0;
+    for (let y=0;y<c.height;y+=2) for (let x=0;x<c.width;x+=2) if (inside(x,y)){
+      x0=Math.min(x0,x); x1=Math.max(x1,x); y0=Math.min(y0,y); y1=Math.max(y1,y); area+=4;
+    }
+    return {x0,x1,y0,y1,area};
+  };
+  let b = measure();
+  if (b.area < c.width*c.height*.08){ inside = oval; b = measure(); }
+
+  const scale = Math.min(12.2 / Math.max(1, b.x1 - b.x0), 19.2 / Math.max(1, b.y1 - b.y0));
+  const px = g.getImageData(0,0,c.width,c.height).data;
+
+  // Fallback heuristic face ellipse if FaceLandmarker didn't return landmarks
+  const fcx = (b.x0 + b.x1) * 0.5, fcy = b.y0 + (b.y1 - b.y0) * 0.36;
+  const frx = (b.x1 - b.x0) * 0.28, fry = (b.y1 - b.y0) * 0.25;
+
+  const zoneOf = (x, y) => {
+    if (faceZones){
+      for (const poly of faceZones.detail) if (pointInPoly(x, y, poly)) return 2; // eyes / lips / brows
+      if (pointInPoly(x, y, faceZones.faceOval)) return 1; // face interior
+      return 0; // hair, neck, clothes
+    }
+    const d = ((x - fcx) / Math.max(1, frx))**2 + ((y - fcy) / Math.max(1, fry))**2;
+    if (d < 1.0) return 1;
+    return 0;
+  };
+
+  // Multi-tier adaptive hex-grid sampler:
+  //   body (hair/clothes): larger, distinct flowers
+  //   face: smaller, sharp blooms
+  //   eyes/lips/brows: ultra-fine micro-petals for crisp recognizability
+  const baseStep = Math.max(3.6, Math.sqrt(b.area / FLOWER_BUDGET) * 1.18);
+  const bodyStep = baseStep * 1.48;
+  const faceStep = baseStep * 0.78;
+  const detailStep = baseStep * 0.50;
+
+  const pts = [];
+  const sampleAt = (x, y, step, sizeMul, zJit, isFace, typePool) => {
+    const ix = x|0, iy = y|0;
+    if (ix < 0 || ix >= c.width || iy < 0 || iy >= c.height) return;
+    if (!inside(ix, iy)) return;
+    const i = (iy * c.width + ix) * 4;
+    const rgb = gradePixel(px[i], px[i+1], px[i+2]);
+    const shade = isFace ? rand(0.94, 1.06) : rand(0.86, 1.12);
+    pts.push({
+      x: (x - (b.x0 + b.x1) / 2) * scale,
+      y: -(y - (b.y0 + b.y1) / 2) * scale,
+      z: rand(-zJit, zJit) + (isFace ? 0.14 : 0),
+      r: rgb[0] * shade,
+      g: rgb[1] * shade,
+      b: rgb[2] * shade,
+      size: step * scale * sizeMul,
+      type: typePool[Math.random() * typePool.length | 0],
+      isFace: isFace ? 1 : 0
+    });
+  };
+
+  // Tier 0: Hair, neck, clothes (larger clearly visible rose, daisy, tulip, blossom)
+  let row = 0;
+  for (let y = b.y0; y <= b.y1; y += bodyStep * 0.86, row++){
+    for (let x = b.x0 + (row % 2) * bodyStep * 0.5; x <= b.x1; x += bodyStep){
+      if (zoneOf(x, y) === 0){
+        sampleAt(x, y, bodyStep, 1.46, 0.22, false, [0, 1, 2, 3]);
+      }
+    }
+  }
+
+  // Tier 1: Face skin & structure (smaller, sharper roses & blossoms)
+  row = 0;
+  for (let y = b.y0; y <= b.y1; y += faceStep * 0.86, row++){
+    for (let x = b.x0 + (row % 2) * faceStep * 0.5; x <= b.x1; x += faceStep){
+      if (zoneOf(x, y) === 1){
+        sampleAt(x, y, faceStep, 1.24, 0.05, true, [0, 3, 1]);
+      }
+    }
+  }
+
+  // Tier 2: Eyes, brows, and lips (ultra-fine tiny petals for razor recognition)
+  if (faceZones){
+    row = 0;
+    for (let y = b.y0; y <= b.y1; y += detailStep * 0.86, row++){
+      for (let x = b.x0 + (row % 2) * detailStep * 0.5; x <= b.x1; x += detailStep){
+        if (zoneOf(x, y) === 2){
+          sampleAt(x, y, detailStep, 1.18, 0.025, true, [0, 3]);
+        }
+      }
+    }
+  }
+
+  return pts;
+}
+
+/* ---------- timeline ---------- */
+function caption(text, alpha, y){
+  if (alpha <= 0) return;
+  out.globalAlpha = alpha;
+  out.font = 'italic 600 40px Georgia, serif';
+  out.textAlign = 'center';
+  out.shadowColor = '#000'; out.shadowBlur = 16;
+  out.fillStyle = '#ffe6f2';
+  out.fillText(text, W/2, y, W-60);
+  out.globalAlpha = 1; out.shadowBlur = 0;
+}
+
+function frame(t){
+  const down = ease(0, 7, t), gather = ease(7.5, 12, t);
+  const angle = (1-down)*Math.PI*2;
+  const radius = THREE.MathUtils.lerp(8, 16, down);
+  const pos = new THREE.Vector3(Math.sin(angle)*radius, THREE.MathUtils.lerp(56, -1.5, down), Math.cos(angle)*radius);
+  const look = new THREE.Vector3(0, -5, 0);
+  const portraitDistance = 27 - 2*ease(12, DURATION, t);
+  camera.position.copy(pos).lerp(new THREE.Vector3(Math.sin(t*.45)*.55, 0, portraitDistance), gather);
+  camera.lookAt(look.lerp(new THREE.Vector3(), gather));
+
+  flowerMat.uniforms.uTime.value = t;
+  flowerMat.uniforms.uMix.value = gather;
+  bloom.strength = THREE.MathUtils.lerp(.24, .09, gather); // crisp, sharp portrait with no washed-out orange bloom
+  moon.visible = t < 9;
+
+  butterflies.forEach(bf => {
+    const u = bf.userData, a = u.phase + t*u.speed;
+    // Frame the edges of the portrait cleanly when settled so butterflies look big and magical without hiding eyes/lips
+    const r = THREE.MathUtils.lerp(u.radius, Math.max(6.8, u.radius*.62 + 3.6), gather);
+    bf.position.set(Math.cos(a)*r, u.y + Math.sin(t*1.8+u.phase)*.55, Math.sin(a)*r*(1-gather*.76) + gather*0.8);
+    bf.rotation.x = -.45 + Math.sin(t*1.3+u.phase)*.15;
+    bf.rotation.z = Math.sin(a)*.22;
+    const flap = Math.sin(t*11 + u.phase)*1.05;
+    u.l.rotation.y = flap; u.r.rotation.y = -flap;
+    u.halo.material.opacity = 0.34 + 0.16 * Math.sin(t*5 + u.phase);
+  });
+
+  composer.render();
+  out.drawImage(renderer.domElement, 0, 0, W, H);
+  caption($('cap1').value, ease(.3,1.2,t)*(1-ease(6,7.5,t)), H*.84);
+  caption($('cap2').value, ease(12.5,14,t), H*.92);
+}
+
+let start = null, recorder = null, activeStream = null;
+function loop(now){
+  if (flowers && start !== null){
+    const rawT = (now - start)/1000;
+    const isRec = recorder?.state === 'recording';
+    const t = isRec ? Math.min(rawT, DURATION) : rawT;
+    frame(t);
+    if (isRec && rawT >= DURATION) recorder.stop();
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+const play = () => start = performance.now();
+
+/* ---------- UI ---------- */
+const audio = new Audio();
+let audioCtx, audioDest;
+const playAudio = () => { if (audio.src){ audio.currentTime = 0; audio.play().catch(()=>{}); } };
+
+$('photo').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $('status').textContent = 'Turning your photo into flowers…';
+  try {
+    const pts = await samplePhoto(file);
+    buildFlowers(pts);
+    play(); playAudio();
+    $('replay').disabled = $('record').disabled = false;
+    $('status').textContent = `${pts.length.toLocaleString()} flowers arranged locally on your device.`;
+  } catch (err) {
+    console.error(err);
+    $('status').textContent = "Couldn't read that image. Try a JPG or PNG.";
+  }
+};
+
+$('music').onchange = e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  audio.src = URL.createObjectURL(file);
+  if (!audioCtx){
+    audioCtx = new AudioContext();
+    const src = audioCtx.createMediaElementSource(audio);
+    audioDest = audioCtx.createMediaStreamDestination();
+    src.connect(audioDest); src.connect(audioCtx.destination);
+  }
+  $('status').textContent = 'Music added: ' + file.name;
+};
+
+$('replay').onclick = () => { audioCtx?.resume(); play(); playAudio(); };
+
+$('record').onclick = async () => {
+  if (recorder?.state === 'recording') return;
+  const hasAudio = Boolean(audio.src && audioDest);
+  const stream = $('out').captureStream(30);
+  if (hasAudio) audioDest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+  activeStream = stream;
+
+  const candidates = hasAudio
+    ? ['video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']
+    : ['video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+  const type = candidates.find(t => {
+    try { return MediaRecorder.isTypeSupported(t); } catch { return false; }
+  });
+  const chunks = [];
+  const opts = {videoBitsPerSecond: IS_MOBILE ? 4.5e6 : 7.5e6};
+  if (type) opts.mimeType = type;
+
+  try {
+    recorder = new MediaRecorder(stream, opts);
+  } catch (err) {
+    console.error(err);
+    stream.getVideoTracks().forEach(t => t.stop());
+    $('status').textContent = 'Video recording is not supported in this browser.';
+    return;
+  }
+
+  recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+  recorder.onerror = err => {
+    console.error('Recorder error:', err);
+    stream.getVideoTracks().forEach(t => t.stop());
+    $('record').disabled = $('replay').disabled = false;
+    $('status').textContent = 'Recording failed. Please try again.';
+  };
+  recorder.onstop = () => {
+    activeStream?.getVideoTracks().forEach(t => t.stop());
+    activeStream = null;
+    const outType = recorder.mimeType || type || 'video/webm';
+    if (chunks.length){
+      const url = URL.createObjectURL(new Blob(chunks, {type: outType}));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'petal-portrait.' + (outType.includes('mp4') ? 'mp4' : 'webm');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      $('status').textContent = 'Saved.';
+    } else {
+      $('status').textContent = 'No video frames were captured. Keep the tab active and retry.';
+    }
+    $('record').disabled = $('replay').disabled = false;
+  };
+
+  $('record').disabled = $('replay').disabled = true;
+  $('status').textContent = 'Recording… keep this tab open (17 seconds).';
+  if (audioCtx) await audioCtx.resume().catch(()=>{});
+  play(); playAudio();
+  recorder.start(250);
+};
+</script>
+</body>
+</html>

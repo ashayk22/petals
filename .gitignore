@@ -1,0 +1,10 @@
+node_modules
+.next
+out
+.vercel
+.env*.local
+*.tsbuildinfo
+next-env.d.ts
+
+# Local reference video (not needed for deployment)
+1000114614.mp4
