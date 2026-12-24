@@ -4,6 +4,8 @@ export interface ShareSignResponse {
   timestamp: number;
   folder: string;
   publicId: string;
+  eager: string;
+  eagerAsync: string;
   signature: string;
   uploadUrl: string;
 }
@@ -33,7 +35,8 @@ export async function uploadSharedVideo(
     );
   }
 
-  const { apiKey, timestamp, folder, publicId, signature, uploadUrl } = signData as ShareSignResponse;
+  const { apiKey, timestamp, folder, publicId, eager, eagerAsync, signature, uploadUrl } =
+    signData as ShareSignResponse;
   if (!apiKey || !timestamp || !publicId || !signature || !uploadUrl) {
     throw new Error('Server returned an incomplete upload signature.');
   }
@@ -45,6 +48,8 @@ export async function uploadSharedVideo(
   form.append('timestamp', String(timestamp));
   form.append('folder', folder);
   form.append('public_id', publicId);
+  if (eager) form.append('eager', eager);
+  if (eagerAsync) form.append('eager_async', eagerAsync);
   form.append('signature', signature);
 
   const uploaded = await new Promise<{ secure_url?: string; public_id?: string; error?: { message?: string } }>(
@@ -77,7 +82,6 @@ export async function uploadSharedVideo(
     throw new Error('Upload completed, but storage did not return a valid public video URL.');
   }
 
-  // Extract the actual stored ID returned by Cloudinary (handles folder prefix cleanly)
   const storedId = (uploaded.public_id || publicId).split('/').pop() || publicId;
   const shareUrl = `${window.location.origin}/s/${encodeURIComponent(storedId)}`;
 
