@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CANVAS_H, CANVAS_W, createPetalEngine, type PetalEngine } from '@/lib/petal-engine';
 import { samplePhotoToFlowers } from '@/lib/vision';
 import { uploadSharedVideo } from '@/lib/share';
-import ShareModal from '@/components/ShareModal';
+import ShareModal, { type ShareModalStage } from '@/components/ShareModal';
 
 export default function PetalStudio() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -22,7 +22,8 @@ export default function PetalStudio() {
   const [sharing, setSharing] = useState(false);
   const [uploadPct, setUploadPct] = useState<number | null>(null);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
-  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareStage, setShareStage] = useState<ShareModalStage>('closed');
+  const [shareError, setShareError] = useState('');
 
   const [cap1, setCap1] = useState('you said you wanted flowers.');
   const [cap2, setCap2] = useState('every flower led me to you');
@@ -48,7 +49,8 @@ export default function PetalStudio() {
     engineRef.current?.setCaptions(cap1, cap2);
     lastVideoRef.current = null;
     setShareUrl(null);
-    setShareModalOpen(false);
+    setShareStage('closed');
+    setShareError('');
   }, [cap1, cap2]);
 
   const playAudio = () => {
@@ -67,7 +69,8 @@ export default function PetalStudio() {
     setBusy(true);
     lastVideoRef.current = null;
     setShareUrl(null);
-    setShareModalOpen(false);
+    setShareStage('closed');
+    setShareError('');
     setStatus('Removing background & arranging flowers locally…');
     try {
       const pts = await samplePhotoToFlowers(file, engine.flowerBudget);
@@ -107,7 +110,8 @@ export default function PetalStudio() {
 
     lastVideoRef.current = null;
     setShareUrl(null);
-    setShareModalOpen(false);
+    setShareStage('closed');
+    setShareError('');
     setMusicName(file.name);
     setStatus(`Music added: ${file.name}`);
   };
@@ -221,25 +225,41 @@ export default function PetalStudio() {
     setStatus('Video saved to your device.');
   };
 
-  // Option B: Persistent signed upload & Lovebirds-style sharing popup
+  // Option B: Immediately open 4-state ShareModal (preparing -> uploading -> success | error)
   const handleShareLink = async () => {
+    console.log('[Share] 1. Share button clicked');
     if (sharing || recording) return;
 
-    // If this exact video is already uploaded, reopen the popup with its real persistent URL
+    // If this exact video was already uploaded, reopen the modal immediately
     if (shareUrl) {
-      setShareModalOpen(true);
+      console.log('[Share] 6. Modal updated -> success (reopening existing URL):', shareUrl);
+      setShareStage('success');
       return;
     }
+
+    setShareError('');
+    setShareStage('preparing');
+    console.log('[Share] 6. Modal updated -> preparing');
 
     let result = lastVideoRef.current;
     if (!result) {
       result = await captureVideoBlob();
-      if (!result) return;
+      if (!result) {
+        setShareError('No video could be prepared. Please keep the tab open and try again.');
+        setShareStage('error');
+        console.error('[Share] Video capture returned null');
+        return;
+      }
     }
+
+    console.log('[Share] 2. Video detected', { size: result.blob.size, type: result.mimeType });
 
     setSharing(true);
     setUploadPct(0);
+    setShareStage('uploading');
     setStatus('Uploading securely to create your shareable link…');
+    console.log('[Share] 3. Upload initiated');
+    console.log('[Share] 6. Modal updated -> uploading');
 
     try {
       const uploaded = await uploadSharedVideo(result.blob, result.mimeType, (pct) => {
@@ -247,13 +267,19 @@ export default function PetalStudio() {
         setStatus(`Uploading video… ${pct}%`);
       });
 
+      console.log('[Share] 4. Upload completed');
+      console.log('[Share] 5. Public URL received:', uploaded.shareUrl);
       setShareUrl(uploaded.shareUrl);
-      setShareModalOpen(true);
+      setShareStage('success');
+      console.log('[Share] 6. Modal updated -> success');
       setStatus('Your video is ready to share!');
     } catch (err) {
-      console.error(err);
-      setShareModalOpen(false);
-      setStatus((err as Error).message || 'Could not create share link. Please try again.');
+      const message = (err as Error).message || 'Could not create share link. Please try again.';
+      console.error('[Share] Upload failed:', err);
+      setShareError(message);
+      setShareStage('error');
+      console.log('[Share] 6. Modal updated -> error');
+      setStatus(message);
     } finally {
       setSharing(false);
       setUploadPct(null);
@@ -264,11 +290,16 @@ export default function PetalStudio() {
     const file = e.target.files?.[0];
     if (!file || sharing || recording) return;
 
+    console.log('[Share] 1. Upload video selected');
+    console.log('[Share] 2. Video detected', { size: file.size, type: file.type });
+
     setShareUrl(null);
-    setShareModalOpen(false);
+    setShareError('');
     setSharing(true);
     setUploadPct(0);
+    setShareStage('uploading');
     setStatus(`Uploading ${file.name}…`);
+    console.log('[Share] 3. Upload initiated');
 
     try {
       const uploaded = await uploadSharedVideo(file, file.type || 'video/mp4', (pct) => {
@@ -276,13 +307,19 @@ export default function PetalStudio() {
         setStatus(`Uploading video… ${pct}%`);
       });
 
+      console.log('[Share] 4. Upload completed');
+      console.log('[Share] 5. Public URL received:', uploaded.shareUrl);
       setShareUrl(uploaded.shareUrl);
-      setShareModalOpen(true);
+      setShareStage('success');
+      console.log('[Share] 6. Modal updated -> success');
       setStatus('Your video is ready to share!');
     } catch (err) {
-      console.error(err);
-      setShareModalOpen(false);
-      setStatus((err as Error).message || 'Could not upload video. Please try again.');
+      const message = (err as Error).message || 'Could not upload video. Please try again.';
+      console.error('[Share] Upload failed:', err);
+      setShareError(message);
+      setShareStage('error');
+      console.log('[Share] 6. Modal updated -> error');
+      setStatus(message);
     } finally {
       setSharing(false);
       setUploadPct(null);
@@ -388,9 +425,11 @@ export default function PetalStudio() {
       )}
 
       <ShareModal
-        open={shareModalOpen}
+        stage={shareStage}
         shareUrl={shareUrl || ''}
-        onClose={() => setShareModalOpen(false)}
+        progress={uploadPct}
+        errorMessage={shareError}
+        onClose={() => setShareStage('closed')}
       />
 
       <div className="grid w-full max-w-xl grid-cols-1 gap-3 sm:grid-cols-2">
