@@ -4,6 +4,8 @@
 
 :root {
   color-scheme: dark;
+  --font-display: 'Cormorant Garamond', Georgia, Cambria, serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 }
 
 body {
